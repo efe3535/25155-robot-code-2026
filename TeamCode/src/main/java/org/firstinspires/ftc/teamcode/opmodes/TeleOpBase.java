@@ -20,19 +20,24 @@ import org.firstinspires.ftc.teamcode.util.Button;
  *   Right bumper     AprilTag lock on/off: while on, the robot keeps turning its shooter to the CELL,
  *                    even while driving.
  *   Left bumper      align once: turn to the CELL, then stop aiming.
+ *   Dpad up / down   shooter RPM +RPM_STEP / -RPM_STEP for every shot from now on, for where the
+ *                    robot shoots from (on top of the distance table / SHOOT_RPM). Shown in telemetry.
+ *   Dpad left        RPM adjustment back to 0
  *
  * gamepad2, OPERATOR (mechanisms):
- *   A                SHOOT (POLLEN): spins up, turns the robot to the CELL, and once the shooter is at
- *                    speed and the robot is aimed, opens the gate and feeds the balls with the intake.
- *                    Then the gate closes and the shooter stops. Same as AUTO (see Shot). With no tag in
- *                    view it shoots as soon as the shooter is at speed: aim by hand.
- *   B                cancel the shot
+ *   A (hold)         SHOOT (POLLEN), only while held: spins up, turns the robot to the CELL, and once
+ *                    the shooter is at speed and the robot is aimed, opens the gate and feeds with the
+ *                    intake. Let go at any point: the gate closes and the shooter stops. With no tag in
+ *                    view it feeds as soon as the shooter is at speed: aim by hand.
+ *   B                idle intake on/off: while on, the intake turns slowly in (Shot.IDLE_INTAKE_RPM)
+ *                    when no trigger is pressed; off, it stops. Off when TeleOp starts.
  *   X                POLLEN shooter spin-up on/off, to be ready sooner (A works either way). While on, its
  *                    speed follows the distance to the CELL like a shot does.
  *   Y                NECTAR shooter on/off (spins only: no NECTAR feeding yet)
  *   Right trigger    intake in, faster the further it's pressed
  *   Left trigger     intake out
- *                    (no trigger: the intake stops. Unlike AUTO, it doesn't keep turning slowly.)
+ *                    (no trigger: the intake stops, or turns slowly if idle intake is on, see B; during
+ *                    a shot it turns at idle speed until the gate opens, then at feed speed)
  *   Dpad right/left  intake 90 degrees in / out
  *   Dpad up          FLOWER shot mechanism (servo1/servo2) open <-> closed: MirroredServos.OPEN_DEG (60)
  *                    / CLOSED_DEG (0). Closed when TeleOp starts.
@@ -59,6 +64,8 @@ public abstract class TeleOpBase extends OpMode {
     public static double TARGET_MEMORY_SECONDS = 0.5;
     /** Right stick movement that takes turning back from the aiming. */
     public static double STICK_OVERRIDE = 0.2;
+    /** Shooter RPM change per press of gamepad1 dpad up / down. */
+    public static double RPM_STEP = 50;
     /** Trigger travel that counts as pressed. */
     public static double TRIGGER_DEADZONE = 0.05;
 
@@ -66,6 +73,7 @@ public abstract class TeleOpBase extends OpMode {
     private Robot robot;
     private Shot shot;
     private boolean preSpin = false;
+    private boolean idleIntake = false;
 
     private boolean aimLock = false;
     private boolean aligning = false;
@@ -76,9 +84,12 @@ public abstract class TeleOpBase extends OpMode {
     // gamepad1
     private final Button toggleAimLock = new Button();
     private final Button alignOnce = new Button();
+    private final Button rpmUp = new Button();
+    private final Button rpmDown = new Button();
+    private final Button rpmReset = new Button();
     // gamepad2
     private final Button shoot = new Button();
-    private final Button cancelShot = new Button();
+    private final Button toggleIdleIntake = new Button();
     private final Button togglePollenSpin = new Button();
     private final Button toggleNectar = new Button();
     private final Button intakeQuarterIn = new Button();
@@ -112,8 +123,11 @@ public abstract class TeleOpBase extends OpMode {
 
         toggleAimLock.update(gamepad1.right_bumper);
         alignOnce.update(gamepad1.left_bumper);
+        rpmUp.update(gamepad1.dpad_up);
+        rpmDown.update(gamepad1.dpad_down);
+        rpmReset.update(gamepad1.dpad_left);
         shoot.update(gamepad2.a);
-        cancelShot.update(gamepad2.b);
+        toggleIdleIntake.update(gamepad2.b);
         togglePollenSpin.update(gamepad2.x);
         toggleNectar.update(gamepad2.y);
         intakeQuarterIn.update(gamepad2.dpad_right);
@@ -130,6 +144,7 @@ public abstract class TeleOpBase extends OpMode {
 
         telemetry.addData("Alliance", alliance);
         telemetry.addData("AprilTag lock", aimLock ? "ON" : "off");
+        telemetry.addData("Idle intake", idleIntake ? "ON" : "off");
         telemetry.addData("Shot", shot.isBusy() ? shot.getStage() + (aimed() ? ", aimed" : "") : "-");
         telemetry.addData("Shot speed", shot.getRpmStatus());
         telemetry.addData("Tag", !robot.vision.isConnected() ? "no limelight in config"
@@ -216,9 +231,15 @@ public abstract class TeleOpBase extends OpMode {
     // ---------------------------------------------------------------- gamepad2: mechanisms ----
 
     private void controlShot() {
+        if (rpmUp.pressed())
+            shot.adjustRpm(RPM_STEP);
+        if (rpmDown.pressed())
+            shot.adjustRpm(-RPM_STEP);
+        if (rpmReset.pressed())
+            shot.resetRpmOffset();
         if (shoot.pressed())
-            shot.start();
-        if (cancelShot.pressed())
+            shot.startHeld();
+        if (!gamepad2.a)
             shot.cancel();
         // Feed once aimed. With no tag in view the driver aims by hand, so don't wait for it.
         if (shot.isBusy())
@@ -226,6 +247,8 @@ public abstract class TeleOpBase extends OpMode {
     }
 
     private void controlIntake() {
+        if (toggleIdleIntake.pressed())
+            idleIntake = !idleIntake;
         // A shot drives the intake while it feeds.
         if (shot.isBusy())
             return;
@@ -237,7 +260,11 @@ public abstract class TeleOpBase extends OpMode {
             robot.intake.rotateDegrees(90);
         else if (intakeQuarterOut.pressed())
             robot.intake.rotateDegrees(-90);
-        else if (!robot.intake.isRotating())
+        else if (robot.intake.isRotating())
+            return;
+        else if (idleIntake)
+            robot.intake.setRpm(Shot.IDLE_INTAKE_RPM);
+        else
             robot.intake.stop();
     }
 

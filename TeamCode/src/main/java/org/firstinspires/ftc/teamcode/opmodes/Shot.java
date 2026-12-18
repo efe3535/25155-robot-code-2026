@@ -9,10 +9,14 @@ import org.firstinspires.ftc.teamcode.Robot;
 /**
  * One POLLEN shot, the same in AUTO and TELEOP. The intake feeds the shooter through the gate:
  *
- *   SPIN_UP    the shooter runs up to SHOOT_RPM; the gate stays closed.
+ *   SPIN_UP    the shooter runs up to SHOOT_RPM; the gate stays closed. The intake turns at
+ *              IDLE_INTAKE_RPM from the start of the shot until feeding, so the balls it holds don't
+ *              drop back out.
  *   OPEN_GATE  once the shooter is READY and the OpMode says it's clear to feed (TeleOp: aimed at the
  *              tag), the gate opens.
- *   FEED       once it's open, the intake turns FEED_ROTATIONS at FEED_RPM.
+ *   FEED       once it's open, the intake goes straight from IDLE_INTAKE_RPM to FEED_RPM, never
+ *              stopping in between, for FEED_ROTATIONS (AUTO) or until cancel() (startHeld(), TeleOp:
+ *              for as long as the button is held).
  *   then the gate closes, the shooter stops and the intake goes back to IDLE_INTAKE_RPM: done.
  *
  * If it can't start feeding within WAIT_TIMEOUT_SECONDS (shooter not READY, or not aimed), it feeds
@@ -44,7 +48,7 @@ public class Shot {
     /** Intake shaft speed while feeding, RPM. */
     public static double FEED_RPM = 1000;
     /** Intake shaft speed when it isn't collecting or feeding, RPM. The intake never stops. */
-    public static double IDLE_INTAKE_RPM = 150;
+    public static double IDLE_INTAKE_RPM = 200;
     /** Feed anyway if not ready to by this long after the shot started. */
     public static double WAIT_TIMEOUT_SECONDS = 1.5;
 
@@ -68,6 +72,10 @@ public class Shot {
     private final ElapsedTime sinceDistance = new ElapsedTime();
     private double targetRpm = SHOOT_RPM;
     private boolean lastClearToFeed = true;
+    private boolean held = false;
+    private double feedStartRotations;
+    /** Added to every shot's RPM, set from the driver's gamepad in TeleOp. */
+    private double rpmOffset = 0;
 
     public Shot(Robot robot) {
         this.robot = robot;
@@ -85,8 +93,21 @@ public class Shot {
             sinceDistance.reset();
         }
         boolean distanceKnown = !Double.isNaN(lastDistanceIn) && sinceDistance.seconds() < DISTANCE_MEMORY_SECONDS;
-        targetRpm = USE_DISTANCE_TABLE && distanceKnown ? tableRpm(lastDistanceIn) : SHOOT_RPM;
+        targetRpm = (USE_DISTANCE_TABLE && distanceKnown ? tableRpm(lastDistanceIn) : SHOOT_RPM) + rpmOffset;
         return targetRpm;
+    }
+
+    /** Raises (or lowers, negative) every shot's RPM by this much from now on. */
+    public void adjustRpm(double delta) {
+        rpmOffset += delta;
+    }
+
+    public void resetRpmOffset() {
+        rpmOffset = 0;
+    }
+
+    public double getRpmOffset() {
+        return rpmOffset;
     }
 
     /** Linear interpolation in the table; the end values past either end. */
@@ -106,10 +127,21 @@ public class Shot {
         return TABLE_RPM[n - 1];
     }
 
-    /** Starts a shot. Does nothing if one is already running. */
+    /** Starts a shot that feeds FEED_ROTATIONS, then finishes. Does nothing if one is already running. */
     public void start() {
+        start(false);
+    }
+
+    /** Starts a shot that keeps feeding until cancel(). Does nothing if one is already running. */
+    public void startHeld() {
+        start(true);
+    }
+
+    private void start(boolean held) {
         if (isBusy())
             return;
+        this.held = held;
+        robot.intake.setRpm(IDLE_INTAKE_RPM);
         spinUp();
         stage = Stage.SPIN_UP;
         timer.reset();
@@ -133,13 +165,19 @@ public class Shot {
                 return false;
             case OPEN_GATE:
                 if (robot.gate.isDone()) {
-                    robot.intake.rotate(FEED_ROTATIONS, FEED_RPM);
+                    // Straight from idle to feed speed: a stop here lets balls drop back.
+                    robot.intake.setRpm(FEED_RPM);
+                    feedStartRotations = robot.intake.getRotations();
                     stage = Stage.FEED;
                 }
                 return false;
             case FEED:
-                if (robot.intake.isRotating())
+                // Follow the distance and Panels changes while feeding.
+                spinUp();
+                robot.intake.setRpm(FEED_RPM);
+                if (held || robot.intake.getRotations() - feedStartRotations < FEED_ROTATIONS)
                     return false;
+                // Done: finish() takes the intake straight back to idle speed, again without stopping.
                 finish();
                 return true;
             case IDLE:
@@ -191,7 +229,8 @@ public class Shot {
     public String getRpmStatus() {
         boolean fromTable = USE_DISTANCE_TABLE && !Double.isNaN(lastDistanceIn)
                 && sinceDistance.seconds() < DISTANCE_MEMORY_SECONDS;
-        return fromTable ? String.format("%.0f RPM (table, %.0f in)", targetRpm, lastDistanceIn)
-                : String.format("%.0f RPM (SHOOT_RPM)", targetRpm);
+        String offset = rpmOffset == 0 ? "" : String.format(", %+.0f driver", rpmOffset);
+        return fromTable ? String.format("%.0f RPM (table, %.0f in%s)", targetRpm, lastDistanceIn, offset)
+                : String.format("%.0f RPM (SHOOT_RPM%s)", targetRpm, offset);
     }
 }
