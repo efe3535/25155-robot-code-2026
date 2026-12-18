@@ -76,6 +76,7 @@ public class Shot {
     private double feedStartRotations;
     /** Added to every shot's RPM, set from the driver's gamepad in TeleOp. */
     private double rpmOffset = 0;
+    private boolean useDistance = true;
 
     public Shot(Robot robot) {
         this.robot = robot;
@@ -88,13 +89,19 @@ public class Shot {
 
     /** The speed to shoot at now: from the distance table if the distance is known, else SHOOT_RPM. */
     private double updateTargetRpm() {
-        if (robot.vision.hasTarget() && !Double.isNaN(robot.vision.getDistanceIn())) {
+        if (useDistance && robot.vision.hasTarget() && !Double.isNaN(robot.vision.getDistanceIn())) {
             lastDistanceIn = robot.vision.getDistanceIn();
             sinceDistance.reset();
         }
         boolean distanceKnown = !Double.isNaN(lastDistanceIn) && sinceDistance.seconds() < DISTANCE_MEMORY_SECONDS;
         targetRpm = (USE_DISTANCE_TABLE && distanceKnown ? tableRpm(lastDistanceIn) : SHOOT_RPM) + rpmOffset;
         return targetRpm;
+    }
+
+    /** Always shoot at SHOOT_RPM, never from the distance table (e.g. an AUTO that ignores AprilTags). */
+    public void ignoreDistance() {
+        useDistance = false;
+        lastDistanceIn = Double.NaN;
     }
 
     /** Raises (or lowers, negative) every shot's RPM by this much from now on. */
